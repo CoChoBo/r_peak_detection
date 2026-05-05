@@ -1,0 +1,12 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Data artifacts
+data/raw/mitdb/
+data/processed/
+results/
+
+# Keep split files by default
+!data/splits/
+!data/splits/*.txt
