@@ -56,6 +56,11 @@ def _detect_rpeaks_internal(
             "block_mask": np.zeros_like(x, dtype=bool),
             "block_starts": empty,
             "block_ends": empty,
+            "accepted_block_starts": empty,
+            "accepted_block_ends": empty,
+            "rejected_block_starts": empty,
+            "rejected_block_ends": empty,
+            "w1_samples": 0,
             "raw_candidates": empty,
             "refined_candidates": empty,
             "peaks": empty,
@@ -107,10 +112,18 @@ def _detect_rpeaks_internal(
 
     # 6) THR2 = W1: 블록 폭이 W1 이상인 경우만 QRS 블록으로 채택한다.
     candidates: list[int] = []
+    accepted_block_starts: list[int] = []
+    accepted_block_ends: list[int] = []
+    rejected_block_starts: list[int] = []
+    rejected_block_ends: list[int] = []
     for left, right in blocks:
         block_width = right - left
         if block_width < w1:
+            rejected_block_starts.append(left)
+            rejected_block_ends.append(right)
             continue
+        accepted_block_starts.append(left)
+        accepted_block_ends.append(right)
 
         # 7) 채택된 블록에서 |bp|가 최대인 지점을 R-peak 후보로 둔다.
         segment = bp[left:right]
@@ -133,6 +146,11 @@ def _detect_rpeaks_internal(
             "block_mask": block_mask.astype(bool),
             "block_starts": np.asarray([l for l, _ in blocks], dtype=int) if blocks else np.zeros(0, dtype=int),
             "block_ends": np.asarray([r for _, r in blocks], dtype=int) if blocks else np.zeros(0, dtype=int),
+            "accepted_block_starts": np.asarray(accepted_block_starts, dtype=int),
+            "accepted_block_ends": np.asarray(accepted_block_ends, dtype=int),
+            "rejected_block_starts": np.asarray(rejected_block_starts, dtype=int),
+            "rejected_block_ends": np.asarray(rejected_block_ends, dtype=int),
+            "w1_samples": int(w1),
             "raw_candidates": raw_candidates,
             "refined_candidates": np.zeros(0, dtype=int),
             "peaks": peaks,
@@ -161,6 +179,11 @@ def _detect_rpeaks_internal(
         "block_mask": block_mask.astype(bool),
         "block_starts": np.asarray([l for l, _ in blocks], dtype=int) if blocks else np.zeros(0, dtype=int),
         "block_ends": np.asarray([r for _, r in blocks], dtype=int) if blocks else np.zeros(0, dtype=int),
+        "accepted_block_starts": np.asarray(accepted_block_starts, dtype=int),
+        "accepted_block_ends": np.asarray(accepted_block_ends, dtype=int),
+        "rejected_block_starts": np.asarray(rejected_block_starts, dtype=int),
+        "rejected_block_ends": np.asarray(rejected_block_ends, dtype=int),
+        "w1_samples": int(w1),
         "raw_candidates": raw_candidates,
         "refined_candidates": refined.astype(int),
         "peaks": peaks,

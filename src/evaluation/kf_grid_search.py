@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import itertools
 import json
 import os
@@ -28,6 +29,19 @@ from src.evaluation.rpeak_eval import (
 def parse_list_arg(text: str, cast_fn) -> list[Any]:
     vals = [x.strip() for x in text.split(",") if x.strip()]
     return [cast_fn(v) for v in vals]
+
+
+def parse_bool_list_arg(text: str) -> list[bool]:
+    vals = [x.strip().lower() for x in text.split(",") if x.strip()]
+    out: list[bool] = []
+    for v in vals:
+        if v in {"1", "true", "t", "yes", "y", "on"}:
+            out.append(True)
+        elif v in {"0", "false", "f", "no", "n", "off"}:
+            out.append(False)
+        else:
+            raise ValueError(f"Invalid boolean token: {v}")
+    return out
 
 
 def rows_to_csv(path: str, rows: list[dict[str, Any]]) -> None:
@@ -62,6 +76,57 @@ def append_jsonl(path: str, obj: dict[str, Any]) -> None:
         f.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
 
+def load_rows_from_csv(path: str) -> list[dict[str, Any]]:
+    if not os.path.exists(path):
+        return []
+    rows: list[dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        for r in reader:
+            rows.append(dict(r))
+    return rows
+
+
+def load_rows_from_jsonl(path: str) -> list[dict[str, Any]]:
+    if not os.path.exists(path):
+        return []
+    rows: list[dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8") as f:
+        for ln in f:
+            ln = ln.strip()
+            if not ln:
+                continue
+            rows.append(json.loads(ln))
+    return rows
+
+
+def cast_row_types(row: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    string_keys = {"objective", "threshold_mode", "param_id"}
+    for k, v in row.items():
+        if k in string_keys:
+            out[k] = str(v)
+            continue
+        if isinstance(v, (int, float)):
+            out[k] = float(v)
+            continue
+        try:
+            out[k] = float(v)
+        except (TypeError, ValueError):
+            out[k] = v
+    return out
+
+
+def value_to_id_token(v: Any) -> str:
+    if isinstance(v, float):
+        return format(v, ".12g")
+    return str(v)
+
+
+def make_param_id(params: dict[str, Any], param_keys: list[str]) -> str:
+    return "|".join(f"{k}={value_to_id_token(params[k])}" for k in param_keys)
+
+
 def make_param_grid(args: argparse.Namespace) -> dict[str, list[Any]]:
     return {
         "threshold_mode": parse_list_arg(args.threshold_modes, str),
@@ -70,6 +135,13 @@ def make_param_grid(args: argparse.Namespace) -> dict[str, list[Any]]:
         "tloc_sec": parse_list_arg(args.tloc_sec, float),
         "min_width_ms": parse_list_arg(args.min_width_ms, float),
         "min_distance_ms": parse_list_arg(args.min_distance_ms, float),
+        "use_rr_adaptive_refractory": parse_bool_list_arg(args.use_rr_adaptive_refractory),
+        "rr_refractory_ratio": parse_list_arg(args.rr_refractory_ratio, float),
+        "rr_history_len": parse_list_arg(args.rr_history_len, int),
+        "use_twave_suppression": parse_bool_list_arg(args.use_twave_suppression),
+        "twave_rr_low_ms": parse_list_arg(args.twave_rr_low_ms, float),
+        "twave_rr_high_ms": parse_list_arg(args.twave_rr_high_ms, float),
+        "twave_slope_ratio": parse_list_arg(args.twave_slope_ratio, float),
         "f_q": parse_list_arg(args.f_q, float),
         "zeta_q": parse_list_arg(args.zeta_q, float),
         "f_t": parse_list_arg(args.f_t, float),
@@ -164,18 +236,36 @@ def main() -> None:
     parser.add_argument("--output-best-json", type=str, default="results/kf_grid_search_best.json")
     parser.add_argument("--output-best-history-jsonl", type=str, default="results/kf_grid_search_best_history.jsonl")
     parser.add_argument(
+        "--output-trials-jsonl",
+        type=str,
+        default="results/kf_grid_search_trials.jsonl",
+        help="append-only per-trial checkpoint log for robust resume",
+    )
+    parser.add_argument(
         "--append-best-history",
         action="store_true",
         help="append to existing best-history jsonl (default: overwrite each run)",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="resume by skipping parameter combos already present in output-trials-jsonl/output-csv",
+    )
 
     # Focused defaults: key parameters only (others fixed around stable defaults)
     parser.add_argument("--threshold-modes", type=str, default="local_mad,global_mad")
-    parser.add_argument("--gammas", type=str, default="2.8,3.2,3.6")
+    parser.add_argument("--gammas", type=str, default="3.2,3.6,4.0")
     parser.add_argument("--ws-ms", type=str, default="20,30")
     parser.add_argument("--tloc-sec", type=str, default="5")
     parser.add_argument("--min-width-ms", type=str, default="30")
-    parser.add_argument("--min-distance-ms", type=str, default="180,200")
+    parser.add_argument("--min-distance-ms", type=str, default="200,220,240")
+    parser.add_argument("--use-rr-adaptive-refractory", type=str, default="true")
+    parser.add_argument("--rr-refractory-ratio", type=str, default="0.22")
+    parser.add_argument("--rr-history-len", type=str, default="8")
+    parser.add_argument("--use-twave-suppression", type=str, default="true")
+    parser.add_argument("--twave-rr-low-ms", type=str, default="200")
+    parser.add_argument("--twave-rr-high-ms", type=str, default="360")
+    parser.add_argument("--twave-slope-ratio", type=str, default="0.5")
 
     parser.add_argument("--f-q", type=str, default="16,18")
     parser.add_argument("--zeta-q", type=str, default="0.20,0.25")
@@ -210,15 +300,54 @@ def main() -> None:
     shift_tol_samples = int(round(80.0 * fs0 / 1000.0))
 
     grid = make_param_grid(args)
-    combos_iter, run_count, total_combos, sampled = iter_combos(
+    param_keys = list(grid.keys())
+    combos_iter, selected_count, total_combos, sampled = iter_combos(
         grid=grid,
         max_evals=args.max_evals,
         seed=args.seed,
     )
+    combos = list(combos_iter)
+
+    # Resume source priority:
+    # 1) append-only per-trial JSONL (most robust)
+    # 2) CSV snapshot
+    existing_rows: list[dict[str, Any]] = []
+    resume_source = ""
+    if args.resume:
+        trial_rows = load_rows_from_jsonl(args.output_trials_jsonl)
+        if trial_rows:
+            existing_rows = [cast_row_types(r) for r in trial_rows]
+            resume_source = args.output_trials_jsonl
+        else:
+            csv_rows = load_rows_from_csv(args.output_csv)
+            if csv_rows:
+                existing_rows = [cast_row_types(r) for r in csv_rows]
+                resume_source = args.output_csv
+
+    done_param_ids: set[str] = set()
+    for r in existing_rows:
+        pid = r.get("param_id")
+        if pid:
+            done_param_ids.add(str(pid))
+            continue
+        if all(k in r for k in param_keys):
+            try:
+                done_param_ids.add(make_param_id({k: r[k] for k in param_keys}, param_keys))
+            except Exception:
+                pass
+
+    if args.resume and done_param_ids:
+        combos = [p for p in combos if make_param_id(p, param_keys) not in done_param_ids]
+
+    run_count = len(combos)
+    skipped_count = max(0, selected_count - run_count)
 
     # By default we start a fresh best-history file per run.
-    if not args.append_best_history and os.path.exists(args.output_best_history_jsonl):
+    if (not args.resume) and (not args.append_best_history) and os.path.exists(args.output_best_history_jsonl):
         os.remove(args.output_best_history_jsonl)
+    # Fresh run starts with a clean per-trial checkpoint log.
+    if (not args.resume) and os.path.exists(args.output_trials_jsonl):
+        os.remove(args.output_trials_jsonl)
 
     print("=== KF Grid Search ===")
     print(f"Train records: {len(train_recs)}")
@@ -226,15 +355,24 @@ def main() -> None:
     print(f"Tolerance: +/-{args.tol_ms:.1f}ms ({tol_samples} samples)")
     print(f"Objective: {args.objective}")
     print(f"Total combos: {total_combos}")
-    print(f"Running combos: {run_count}{' (sampled)' if sampled else ''}")
+    print(f"Selected combos: {selected_count}{' (sampled)' if sampled else ''}")
+    if args.resume:
+        print(f"Resume mode: ON (skipping {skipped_count} already completed combos)")
+        if resume_source:
+            print(f"Resume source: {resume_source}")
+    print(f"Running combos: {run_count}")
     print(f"Best history log: {args.output_best_history_jsonl}")
+    print(f"Trials checkpoint log: {args.output_trials_jsonl}")
     print()
 
-    rows: list[dict[str, Any]] = []
-    best_row: dict[str, Any] | None = None
+    rows: list[dict[str, Any]] = list(existing_rows)
+    best_row: dict[str, Any] | None = (
+        max(rows, key=lambda r: float(r["rank_score"])) if rows else None
+    )
+    trial_offset = int(max([float(r.get("trial", 0.0)) for r in rows], default=0.0))
     t0 = time.time()
 
-    for i, params in enumerate(combos_iter, start=1):
+    for i, params in enumerate(combos, start=1):
         def kf_fn(sig, fs):
             return detect_kf_rpeaks(sig, fs, **params)
 
@@ -265,8 +403,9 @@ def main() -> None:
         )
 
         score = score_from_objective(test_m, args.objective)
+        trial_num = trial_offset + i
         row: dict[str, Any] = {
-            "trial": i,
+            "trial": trial_num,
             "rank_score": score,
             "objective": args.objective,
             "tol_ms": args.tol_ms,
@@ -286,14 +425,16 @@ def main() -> None:
             "test_fn": test_m["fn"],
         }
         row.update(params)
+        row["param_id"] = make_param_id(params, param_keys)
         rows.append(row)
+        append_jsonl(args.output_trials_jsonl, row)
 
         is_new_best = (best_row is None) or (score > float(best_row["rank_score"]))
         if is_new_best:
             best_row = row.copy()
             best_event = {
                 "timestamp": datetime.now().isoformat(timespec="seconds"),
-                "trial": i,
+                "trial": trial_num,
                 "elapsed_min": round((time.time() - t0) / 60.0, 3),
                 "rank_score": float(best_row["rank_score"]),
                 "test_f1": float(best_row["test_f1"]),
